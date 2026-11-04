@@ -367,12 +367,58 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
     gap: 3px;
 }
 
+/* ——— SeedQR display ——— */
+.qr-section {
+    margin-top: 16px;
+}
+
+.qr-pair {
+    display: flex;
+    gap: 24px;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+.qr-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    background: #ffffff;
+    border-radius: 10px;
+    padding: 16px;
+    border: 1px solid var(--border);
+}
+
+.qr-box label {
+    font-size: 0.85rem;
+    color: #333;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.qr-box canvas {
+    display: block;
+    image-rendering: pixelated;
+}
+
+.qr-size {
+    font-size: 0.75rem;
+    color: #666;
+    font-family: monospace;
+}
+
 /* Responsive */
 @media (max-width: 600px) {
     .suit-btn {
         padding: 10px 6px;
         font-size: 1.2rem;
         flex: 1;
+    }
+    .qr-pair {
+        flex-direction: column;
+        align-items: center;
     }
     .rank-grid-row .rank-btn {
         width: 44px;
@@ -490,6 +536,20 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
     <div class="mnemonic-field hidden" id="mnemonicField">
         <label for="outputMnemonic" id="labelMnemonic"></label>
         <textarea id="outputMnemonic" readonly placeholder="—" rows="3"></textarea>
+    </div>
+    <div class="qr-section hidden" id="qrSection">
+        <div class="qr-pair">
+            <div class="qr-box">
+                <label id="labelStandardQR"></label>
+                <canvas id="qrStandard" width="240" height="240"></canvas>
+                <span class="qr-size" id="qrStandardSize"></span>
+            </div>
+            <div class="qr-box">
+                <label id="labelCompactQR"></label>
+                <canvas id="qrCompact" width="240" height="240"></canvas>
+                <span class="qr-size" id="qrCompactSize"></span>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -706,6 +766,826 @@ const BIP39_WORDS = [
 ];
 
 // ============================================================
+// Minimal QR Code generator
+// ------------------------------------------------------------
+// Trimmed subset of "qrcode-generator" by Kazuhiko Arase (MIT).
+// Original: https://github.com/kazuhikoarase/qrcode-generator
+//
+// Kept only what SeedQR needs:
+//   - Numeric and Byte data modes
+//   - Error correction level L
+//   - Automatic type (version) selection, types 1..10
+//   - isDark()/getModuleCount() for canvas rendering
+// Removed: GIF/SVG/table/ASCII output, Kanji/Alphanumeric modes,
+//          base64 helpers, UTF-8 conversion, module exports.
+// ============================================================
+const qrcode = (function () {
+
+    const PAD0 = 0xEC;
+    const PAD1 = 0x11;
+
+    const QRMode = {
+        MODE_NUMBER: 1 << 0,
+        MODE_8BIT_BYTE: 1 << 2
+    };
+
+    const QRErrorCorrectionLevel = { L: 1, M: 0, Q: 3, H: 2 };
+
+    // --------------------------------------------------------
+    // GF(256) arithmetic (Reed-Solomon)
+    // --------------------------------------------------------
+    const QRMath = (function () {
+        const EXP_TABLE = new Array(256);
+        const LOG_TABLE = new Array(256);
+
+        for (let i = 0; i < 8; i++) EXP_TABLE[i] = 1 << i;
+        for (let i = 8; i < 256; i++) {
+            EXP_TABLE[i] = EXP_TABLE[i - 4] ^ EXP_TABLE[i - 5]
+                         ^ EXP_TABLE[i - 6] ^ EXP_TABLE[i - 8];
+        }
+        for (let i = 0; i < 255; i++) LOG_TABLE[EXP_TABLE[i]] = i;
+
+        return {
+            glog(n) {
+                if (n < 1) throw 'glog(' + n + ')';
+                return LOG_TABLE[n];
+            },
+            gexp(n) {
+                while (n < 0) n += 255;
+                while (n >= 256) n -= 255;
+                return EXP_TABLE[n];
+            }
+        };
+    })();
+
+    // --------------------------------------------------------
+    // Polynomial over GF(256)
+    // --------------------------------------------------------
+    function qrPolynomial(num, shift) {
+        let offset = 0;
+        while (offset < num.length && num[offset] === 0) offset++;
+
+        const _num = new Array(num.length - offset + shift);
+        for (let i = 0; i < num.length - offset; i++) {
+            _num[i] = num[i + offset];
+        }
+
+        return {
+            getAt(index) { return _num[index]; },
+            getLength() { return _num.length; },
+
+            multiply(e) {
+                const out = new Array(this.getLength() + e.getLength() - 1);
+                for (let i = 0; i < this.getLength(); i++) {
+                    for (let j = 0; j < e.getLength(); j++) {
+                        out[i + j] ^= QRMath.gexp(
+                            QRMath.glog(this.getAt(i)) + QRMath.glog(e.getAt(j))
+                        );
+                    }
+                }
+                return qrPolynomial(out, 0);
+            },
+
+            mod(e) {
+                if (this.getLength() - e.getLength() < 0) return this;
+
+                const ratio = QRMath.glog(this.getAt(0)) - QRMath.glog(e.getAt(0));
+                const out = new Array(this.getLength());
+                for (let i = 0; i < this.getLength(); i++) out[i] = this.getAt(i);
+                for (let i = 0; i < e.getLength(); i++) {
+                    out[i] ^= QRMath.gexp(QRMath.glog(e.getAt(i)) + ratio);
+                }
+                return qrPolynomial(out, 0).mod(e);
+            }
+        };
+    }
+
+    // --------------------------------------------------------
+    // QR utilities (BCH codes, masks, pattern positions, scoring)
+    // --------------------------------------------------------
+    const QRUtil = (function () {
+        // Alignment pattern positions for types 1..10
+        const PATTERN_POSITION_TABLE = [
+            [],
+            [6, 18],
+            [6, 22],
+            [6, 26],
+            [6, 30],
+            [6, 34],
+            [6, 22, 38],
+            [6, 24, 42],
+            [6, 26, 46],
+            [6, 28, 50]
+        ];
+
+        const G15 = (1 << 10) | (1 << 8) | (1 << 5) | (1 << 4) | (1 << 2) | (1 << 1) | (1 << 0);
+        const G18 = (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 2) | (1 << 0);
+        const G15_MASK = (1 << 14) | (1 << 12) | (1 << 10) | (1 << 4) | (1 << 1);
+
+        function getBCHDigit(data) {
+            let digit = 0;
+            while (data !== 0) {
+                digit++;
+                data >>>= 1;
+            }
+            return digit;
+        }
+
+        return {
+            getBCHTypeInfo(data) {
+                let d = data << 10;
+                while (getBCHDigit(d) - getBCHDigit(G15) >= 0) {
+                    d ^= (G15 << (getBCHDigit(d) - getBCHDigit(G15)));
+                }
+                return ((data << 10) | d) ^ G15_MASK;
+            },
+
+            getBCHTypeNumber(data) {
+                let d = data << 12;
+                while (getBCHDigit(d) - getBCHDigit(G18) >= 0) {
+                    d ^= (G18 << (getBCHDigit(d) - getBCHDigit(G18)));
+                }
+                return (data << 12) | d;
+            },
+
+            getPatternPosition(typeNumber) {
+                return PATTERN_POSITION_TABLE[typeNumber - 1];
+            },
+
+            getMaskFunction(maskPattern) {
+                switch (maskPattern) {
+                    case 0: return (i, j) => (i + j) % 2 === 0;
+                    case 1: return (i, j) => i % 2 === 0;
+                    case 2: return (i, j) => j % 3 === 0;
+                    case 3: return (i, j) => (i + j) % 3 === 0;
+                    case 4: return (i, j) => (Math.floor(i / 2) + Math.floor(j / 3)) % 2 === 0;
+                    case 5: return (i, j) => (i * j) % 2 + (i * j) % 3 === 0;
+                    case 6: return (i, j) => ((i * j) % 2 + (i * j) % 3) % 2 === 0;
+                    case 7: return (i, j) => ((i * j) % 3 + (i + j) % 2) % 2 === 0;
+                    default: throw 'bad maskPattern:' + maskPattern;
+                }
+            },
+
+            getErrorCorrectPolynomial(errorCorrectLength) {
+                let a = qrPolynomial([1], 0);
+                for (let i = 0; i < errorCorrectLength; i++) {
+                    a = a.multiply(qrPolynomial([1, QRMath.gexp(i)], 0));
+                }
+                return a;
+            },
+
+            getLengthInBits(mode, type) {
+                if (type >= 1 && type < 10) {
+                    switch (mode) {
+                        case QRMode.MODE_NUMBER: return 10;
+                        case QRMode.MODE_8BIT_BYTE: return 8;
+                        default: throw 'mode:' + mode;
+                    }
+                } else if (type < 27) {
+                    switch (mode) {
+                        case QRMode.MODE_NUMBER: return 12;
+                        case QRMode.MODE_8BIT_BYTE: return 16;
+                        default: throw 'mode:' + mode;
+                    }
+                } else if (type < 41) {
+                    switch (mode) {
+                        case QRMode.MODE_NUMBER: return 14;
+                        case QRMode.MODE_8BIT_BYTE: return 16;
+                        default: throw 'mode:' + mode;
+                    }
+                }
+                throw 'type:' + type;
+            },
+
+            // Penalty score used to pick the best mask pattern.
+            getLostPoint(qr) {
+                const moduleCount = qr.getModuleCount();
+                let lostPoint = 0;
+
+                // LEVEL 1: runs of same-colored neighbours
+                for (let row = 0; row < moduleCount; row++) {
+                    for (let col = 0; col < moduleCount; col++) {
+                        let sameCount = 0;
+                        const dark = qr.isDark(row, col);
+                        for (let r = -1; r <= 1; r++) {
+                            if (row + r < 0 || moduleCount <= row + r) continue;
+                            for (let c = -1; c <= 1; c++) {
+                                if (col + c < 0 || moduleCount <= col + c) continue;
+                                if (r === 0 && c === 0) continue;
+                                if (dark === qr.isDark(row + r, col + c)) sameCount++;
+                            }
+                        }
+                        if (sameCount > 5) lostPoint += (3 + sameCount - 5);
+                    }
+                }
+
+                // LEVEL 2: 2x2 blocks of the same color
+                for (let row = 0; row < moduleCount - 1; row++) {
+                    for (let col = 0; col < moduleCount - 1; col++) {
+                        let count = 0;
+                        if (qr.isDark(row, col)) count++;
+                        if (qr.isDark(row + 1, col)) count++;
+                        if (qr.isDark(row, col + 1)) count++;
+                        if (qr.isDark(row + 1, col + 1)) count++;
+                        if (count === 0 || count === 4) lostPoint += 3;
+                    }
+                }
+
+                // LEVEL 3: finder-like patterns (1:1:3:1:1)
+                for (let row = 0; row < moduleCount; row++) {
+                    for (let col = 0; col < moduleCount - 6; col++) {
+                        if (qr.isDark(row, col) && !qr.isDark(row, col + 1)
+                            && qr.isDark(row, col + 2) && qr.isDark(row, col + 3)
+                            && qr.isDark(row, col + 4) && !qr.isDark(row, col + 5)
+                            && qr.isDark(row, col + 6)) {
+                            lostPoint += 40;
+                        }
+                    }
+                }
+                for (let col = 0; col < moduleCount; col++) {
+                    for (let row = 0; row < moduleCount - 6; row++) {
+                        if (qr.isDark(row, col) && !qr.isDark(row + 1, col)
+                            && qr.isDark(row + 2, col) && qr.isDark(row + 3, col)
+                            && qr.isDark(row + 4, col) && !qr.isDark(row + 5, col)
+                            && qr.isDark(row + 6, col)) {
+                            lostPoint += 40;
+                        }
+                    }
+                }
+
+                // LEVEL 4: dark module ratio
+                let darkCount = 0;
+                for (let col = 0; col < moduleCount; col++) {
+                    for (let row = 0; row < moduleCount; row++) {
+                        if (qr.isDark(row, col)) darkCount++;
+                    }
+                }
+                const ratio = Math.abs(100 * darkCount / moduleCount / moduleCount - 50) / 5;
+                lostPoint += ratio * 10;
+
+                return lostPoint;
+            }
+        };
+    })();
+
+    // --------------------------------------------------------
+    // Reed-Solomon block table (types 1..10, levels L/M/Q/H)
+    // --------------------------------------------------------
+    const QRRSBlock = (function () {
+        const RS_BLOCK_TABLE = [
+            // L, M, Q, H
+            [1, 26, 19], [1, 26, 16], [1, 26, 13], [1, 26, 9],                                    // 1
+            [1, 44, 34], [1, 44, 28], [1, 44, 22], [1, 44, 16],                                    // 2
+            [1, 70, 55], [1, 70, 44], [2, 35, 17], [2, 35, 13],                                    // 3
+            [1, 100, 80], [2, 50, 32], [2, 50, 24], [4, 25, 9],                                    // 4
+            [1, 134, 108], [2, 67, 43], [2, 33, 15, 2, 34, 16], [2, 33, 11, 2, 34, 12],            // 5
+            [2, 86, 68], [4, 43, 27], [4, 43, 19], [4, 43, 15],                                    // 6
+            [2, 98, 78], [4, 49, 31], [2, 32, 14, 4, 33, 15], [4, 39, 13, 1, 40, 14],              // 7
+            [2, 121, 97], [2, 60, 38, 2, 61, 39], [4, 40, 18, 2, 41, 19], [4, 40, 14, 2, 41, 15],  // 8
+            [2, 146, 116], [3, 58, 36, 2, 59, 37], [4, 36, 16, 4, 37, 17], [4, 36, 12, 4, 37, 13], // 9
+            [2, 86, 68, 2, 87, 69], [4, 69, 43, 1, 70, 44], [6, 43, 19, 2, 44, 20], [6, 43, 15, 2, 44, 16] // 10
+        ];
+
+        function getRsBlockTable(typeNumber, errorCorrectionLevel) {
+            switch (errorCorrectionLevel) {
+                case QRErrorCorrectionLevel.L: return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 0];
+                case QRErrorCorrectionLevel.M: return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 1];
+                case QRErrorCorrectionLevel.Q: return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 2];
+                case QRErrorCorrectionLevel.H: return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 3];
+                default: return undefined;
+            }
+        }
+
+        return {
+            getRSBlocks(typeNumber, errorCorrectionLevel) {
+                const rsBlock = getRsBlockTable(typeNumber, errorCorrectionLevel);
+                if (typeof rsBlock === 'undefined') {
+                    throw 'bad rs block @ typeNumber:' + typeNumber
+                        + '/errorCorrectionLevel:' + errorCorrectionLevel;
+                }
+
+                const list = [];
+                for (let i = 0; i < rsBlock.length / 3; i++) {
+                    const count = rsBlock[i * 3 + 0];
+                    const totalCount = rsBlock[i * 3 + 1];
+                    const dataCount = rsBlock[i * 3 + 2];
+                    for (let j = 0; j < count; j++) {
+                        list.push({ totalCount, dataCount });
+                    }
+                }
+                return list;
+            }
+        };
+    })();
+
+    // --------------------------------------------------------
+    // Bit buffer
+    // --------------------------------------------------------
+    function qrBitBuffer() {
+        const _buffer = [];
+        let _length = 0;
+
+        return {
+            getBuffer() { return _buffer; },
+            getLengthInBits() { return _length; },
+
+            put(num, length) {
+                for (let i = 0; i < length; i++) {
+                    this.putBit(((num >>> (length - i - 1)) & 1) === 1);
+                }
+            },
+
+            putBit(bit) {
+                const bufIndex = Math.floor(_length / 8);
+                if (_buffer.length <= bufIndex) _buffer.push(0);
+                if (bit) _buffer[bufIndex] |= (0x80 >>> (_length % 8));
+                _length++;
+            }
+        };
+    }
+
+    // --------------------------------------------------------
+    // Data segments
+    // --------------------------------------------------------
+    function strToNum(s) {
+        let num = 0;
+        for (let i = 0; i < s.length; i++) {
+            num = num * 10 + (s.charCodeAt(i) - 48);
+        }
+        return num;
+    }
+
+    function qrNumber(data) {
+        return {
+            getMode() { return QRMode.MODE_NUMBER; },
+            getLength() { return data.length; },
+
+            write(buffer) {
+                let i = 0;
+                while (i + 2 < data.length) {
+                    buffer.put(strToNum(data.substring(i, i + 3)), 10);
+                    i += 3;
+                }
+                if (i < data.length) {
+                    if (data.length - i === 1) {
+                        buffer.put(strToNum(data.substring(i, i + 1)), 4);
+                    } else if (data.length - i === 2) {
+                        buffer.put(strToNum(data.substring(i, i + 2)), 7);
+                    }
+                }
+            }
+        };
+    }
+
+    function stringToBytes(s) {
+        const bytes = [];
+        for (let i = 0; i < s.length; i++) {
+            bytes.push(s.charCodeAt(i) & 0xff);
+        }
+        return bytes;
+    }
+
+    // Accepts either a string or an array of byte values.
+    function qr8BitByte(data) {
+        const bytes = Array.isArray(data) ? data : stringToBytes(data);
+
+        return {
+            getMode() { return QRMode.MODE_8BIT_BYTE; },
+            getLength() { return bytes.length; },
+
+            write(buffer) {
+                for (let i = 0; i < bytes.length; i++) {
+                    buffer.put(bytes[i], 8);
+                }
+            }
+        };
+    }
+
+    // --------------------------------------------------------
+    // QR code object
+    // --------------------------------------------------------
+    function qrcode(typeNumber, errorCorrectionLevel) {
+        let _typeNumber = typeNumber;
+        const _errorCorrectionLevel = QRErrorCorrectionLevel[errorCorrectionLevel];
+        let _modules = null;
+        let _moduleCount = 0;
+        let _dataCache = null;
+        const _dataList = [];
+
+        const _this = {};
+
+        function makeImpl(test, maskPattern) {
+            _moduleCount = _typeNumber * 4 + 17;
+            _modules = [];
+            for (let row = 0; row < _moduleCount; row++) {
+                _modules[row] = new Array(_moduleCount).fill(null);
+            }
+
+            setupPositionProbePattern(0, 0);
+            setupPositionProbePattern(_moduleCount - 7, 0);
+            setupPositionProbePattern(0, _moduleCount - 7);
+            setupPositionAdjustPattern();
+            setupTimingPattern();
+            setupTypeInfo(test, maskPattern);
+
+            if (_typeNumber >= 7) setupTypeNumber(test);
+
+            if (_dataCache === null) {
+                _dataCache = createData(_typeNumber, _errorCorrectionLevel, _dataList);
+            }
+
+            mapData(_dataCache, maskPattern);
+        }
+
+        function setupPositionProbePattern(row, col) {
+            for (let r = -1; r <= 7; r++) {
+                if (row + r <= -1 || _moduleCount <= row + r) continue;
+                for (let c = -1; c <= 7; c++) {
+                    if (col + c <= -1 || _moduleCount <= col + c) continue;
+
+                    if ((0 <= r && r <= 6 && (c === 0 || c === 6))
+                        || (0 <= c && c <= 6 && (r === 0 || r === 6))
+                        || (2 <= r && r <= 4 && 2 <= c && c <= 4)) {
+                        _modules[row + r][col + c] = true;
+                    } else {
+                        _modules[row + r][col + c] = false;
+                    }
+                }
+            }
+        }
+
+        function getBestMaskPattern() {
+            let minLostPoint = 0;
+            let pattern = 0;
+
+            for (let i = 0; i < 8; i++) {
+                makeImpl(true, i);
+                const lostPoint = QRUtil.getLostPoint(_this);
+                if (i === 0 || minLostPoint > lostPoint) {
+                    minLostPoint = lostPoint;
+                    pattern = i;
+                }
+            }
+            return pattern;
+        }
+
+        function setupTimingPattern() {
+            for (let r = 8; r < _moduleCount - 8; r++) {
+                if (_modules[r][6] !== null) continue;
+                _modules[r][6] = (r % 2 === 0);
+            }
+            for (let c = 8; c < _moduleCount - 8; c++) {
+                if (_modules[6][c] !== null) continue;
+                _modules[6][c] = (c % 2 === 0);
+            }
+        }
+
+        function setupPositionAdjustPattern() {
+            const pos = QRUtil.getPatternPosition(_typeNumber);
+
+            for (let i = 0; i < pos.length; i++) {
+                for (let j = 0; j < pos.length; j++) {
+                    const row = pos[i];
+                    const col = pos[j];
+
+                    if (_modules[row][col] !== null) continue;
+
+                    for (let r = -2; r <= 2; r++) {
+                        for (let c = -2; c <= 2; c++) {
+                            if (r === -2 || r === 2 || c === -2 || c === 2
+                                || (r === 0 && c === 0)) {
+                                _modules[row + r][col + c] = true;
+                            } else {
+                                _modules[row + r][col + c] = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        function setupTypeNumber(test) {
+            const bits = QRUtil.getBCHTypeNumber(_typeNumber);
+
+            for (let i = 0; i < 18; i++) {
+                const mod = (!test && ((bits >> i) & 1) === 1);
+                _modules[Math.floor(i / 3)][i % 3 + _moduleCount - 8 - 3] = mod;
+            }
+            for (let i = 0; i < 18; i++) {
+                const mod = (!test && ((bits >> i) & 1) === 1);
+                _modules[i % 3 + _moduleCount - 8 - 3][Math.floor(i / 3)] = mod;
+            }
+        }
+
+        function setupTypeInfo(test, maskPattern) {
+            const data = (_errorCorrectionLevel << 3) | maskPattern;
+            const bits = QRUtil.getBCHTypeInfo(data);
+
+            // vertical
+            for (let i = 0; i < 15; i++) {
+                const mod = (!test && ((bits >> i) & 1) === 1);
+                if (i < 6) {
+                    _modules[i][8] = mod;
+                } else if (i < 8) {
+                    _modules[i + 1][8] = mod;
+                } else {
+                    _modules[_moduleCount - 15 + i][8] = mod;
+                }
+            }
+
+            // horizontal
+            for (let i = 0; i < 15; i++) {
+                const mod = (!test && ((bits >> i) & 1) === 1);
+                if (i < 8) {
+                    _modules[8][_moduleCount - i - 1] = mod;
+                } else if (i < 9) {
+                    _modules[8][15 - i - 1 + 1] = mod;
+                } else {
+                    _modules[8][15 - i - 1] = mod;
+                }
+            }
+
+            // fixed module
+            _modules[_moduleCount - 8][8] = (!test);
+        }
+
+        function mapData(data, maskPattern) {
+            let inc = -1;
+            let row = _moduleCount - 1;
+            let bitIndex = 7;
+            let byteIndex = 0;
+            const maskFunc = QRUtil.getMaskFunction(maskPattern);
+
+            for (let col = _moduleCount - 1; col > 0; col -= 2) {
+                if (col === 6) col -= 1;
+
+                while (true) {
+                    for (let c = 0; c < 2; c++) {
+                        if (_modules[row][col - c] === null) {
+                            let dark = false;
+
+                            if (byteIndex < data.length) {
+                                dark = (((data[byteIndex] >>> bitIndex) & 1) === 1);
+                            }
+                            if (maskFunc(row, col - c)) dark = !dark;
+
+                            _modules[row][col - c] = dark;
+                            bitIndex--;
+
+                            if (bitIndex === -1) {
+                                byteIndex++;
+                                bitIndex = 7;
+                            }
+                        }
+                    }
+
+                    row += inc;
+                    if (row < 0 || _moduleCount <= row) {
+                        row -= inc;
+                        inc = -inc;
+                        break;
+                    }
+                }
+            }
+        }
+
+        function createBytes(buffer, rsBlocks) {
+            let offset = 0;
+            let maxDcCount = 0;
+            let maxEcCount = 0;
+
+            const dcdata = new Array(rsBlocks.length);
+            const ecdata = new Array(rsBlocks.length);
+
+            for (let r = 0; r < rsBlocks.length; r++) {
+                const dcCount = rsBlocks[r].dataCount;
+                const ecCount = rsBlocks[r].totalCount - dcCount;
+
+                maxDcCount = Math.max(maxDcCount, dcCount);
+                maxEcCount = Math.max(maxEcCount, ecCount);
+
+                dcdata[r] = new Array(dcCount);
+                for (let i = 0; i < dcdata[r].length; i++) {
+                    dcdata[r][i] = 0xff & buffer.getBuffer()[i + offset];
+                }
+                offset += dcCount;
+
+                const rsPoly = QRUtil.getErrorCorrectPolynomial(ecCount);
+                const rawPoly = qrPolynomial(dcdata[r], rsPoly.getLength() - 1);
+                const modPoly = rawPoly.mod(rsPoly);
+
+                ecdata[r] = new Array(rsPoly.getLength() - 1);
+                for (let i = 0; i < ecdata[r].length; i++) {
+                    const modIndex = i + modPoly.getLength() - ecdata[r].length;
+                    ecdata[r][i] = (modIndex >= 0) ? modPoly.getAt(modIndex) : 0;
+                }
+            }
+
+            let totalCodeCount = 0;
+            for (let i = 0; i < rsBlocks.length; i++) {
+                totalCodeCount += rsBlocks[i].totalCount;
+            }
+
+            const data = new Array(totalCodeCount);
+            let index = 0;
+
+            for (let i = 0; i < maxDcCount; i++) {
+                for (let r = 0; r < rsBlocks.length; r++) {
+                    if (i < dcdata[r].length) {
+                        data[index] = dcdata[r][i];
+                        index++;
+                    }
+                }
+            }
+            for (let i = 0; i < maxEcCount; i++) {
+                for (let r = 0; r < rsBlocks.length; r++) {
+                    if (i < ecdata[r].length) {
+                        data[index] = ecdata[r][i];
+                        index++;
+                    }
+                }
+            }
+
+            return data;
+        }
+
+        function createData(typeNumber, errorCorrectionLevel, dataList) {
+            const rsBlocks = QRRSBlock.getRSBlocks(typeNumber, errorCorrectionLevel);
+            const buffer = qrBitBuffer();
+
+            for (let i = 0; i < dataList.length; i++) {
+                const data = dataList[i];
+                buffer.put(data.getMode(), 4);
+                buffer.put(data.getLength(), QRUtil.getLengthInBits(data.getMode(), typeNumber));
+                data.write(buffer);
+            }
+
+            let totalDataCount = 0;
+            for (let i = 0; i < rsBlocks.length; i++) {
+                totalDataCount += rsBlocks[i].dataCount;
+            }
+
+            if (buffer.getLengthInBits() > totalDataCount * 8) {
+                throw 'code length overflow. ('
+                    + buffer.getLengthInBits() + '>' + totalDataCount * 8 + ')';
+            }
+
+            // end code
+            if (buffer.getLengthInBits() + 4 <= totalDataCount * 8) {
+                buffer.put(0, 4);
+            }
+
+            // pad to byte boundary
+            while (buffer.getLengthInBits() % 8 !== 0) {
+                buffer.putBit(false);
+            }
+
+            // pad bytes
+            while (true) {
+                if (buffer.getLengthInBits() >= totalDataCount * 8) break;
+                buffer.put(PAD0, 8);
+                if (buffer.getLengthInBits() >= totalDataCount * 8) break;
+                buffer.put(PAD1, 8);
+            }
+
+            return createBytes(buffer, rsBlocks);
+        }
+
+        _this.addData = function (data, mode) {
+            mode = mode || 'Byte';
+
+            let newData;
+            switch (mode) {
+                case 'Numeric': newData = qrNumber(data); break;
+                case 'Byte': newData = qr8BitByte(data); break;
+                default: throw 'mode:' + mode;
+            }
+
+            _dataList.push(newData);
+            _dataCache = null;
+        };
+
+        _this.isDark = function (row, col) {
+            if (row < 0 || _moduleCount <= row || col < 0 || _moduleCount <= col) {
+                throw row + ',' + col;
+            }
+            return _modules[row][col];
+        };
+
+        _this.getModuleCount = function () {
+            return _moduleCount;
+        };
+
+        _this.make = function () {
+            if (_typeNumber < 1) {
+                let typeNumber = 1;
+
+                for (; typeNumber <= 10; typeNumber++) {
+                    const rsBlocks = QRRSBlock.getRSBlocks(typeNumber, _errorCorrectionLevel);
+                    const buffer = qrBitBuffer();
+
+                    for (let i = 0; i < _dataList.length; i++) {
+                        const data = _dataList[i];
+                        buffer.put(data.getMode(), 4);
+                        buffer.put(data.getLength(), QRUtil.getLengthInBits(data.getMode(), typeNumber));
+                        data.write(buffer);
+                    }
+
+                    let totalDataCount = 0;
+                    for (let i = 0; i < rsBlocks.length; i++) {
+                        totalDataCount += rsBlocks[i].dataCount;
+                    }
+
+                    if (buffer.getLengthInBits() <= totalDataCount * 8) break;
+                }
+
+                if (typeNumber > 10) throw 'code length overflow';
+                _typeNumber = typeNumber;
+            }
+
+            makeImpl(false, getBestMaskPattern());
+        };
+
+        return _this;
+    }
+
+    return qrcode;
+})();
+
+// ============================================================
+// SeedQR encoders (SeedSigner specification)
+// ============================================================
+
+// Standard SeedQR: each word -> 4-digit zero-padded BIP39 index.
+function encodeStandardSeedQR(mnemonicWords) {
+    let data = '';
+    for (const word of mnemonicWords) {
+        const index = BIP39_WORDS.indexOf(word);
+        data += String(index).padStart(4, '0');
+    }
+    return data;
+}
+
+// CompactSeedQR: each word -> 11-bit index, checksum bits stripped,
+// remaining entropy bits packed into bytes.
+function encodeCompactSeedQR(mnemonicWords) {
+    let binaryStr = '';
+    for (const word of mnemonicWords) {
+        const index = BIP39_WORDS.indexOf(word);
+        binaryStr += index.toString(2).padStart(11, '0');
+    }
+
+    // BIP39 checksum length = entropy_bits / 32 = (words * 11) / 33
+    const checksumBits = (mnemonicWords.length * 11) / 33;
+    binaryStr = binaryStr.slice(0, binaryStr.length - checksumBits);
+
+    const bytes = [];
+    for (let i = 0; i < binaryStr.length; i += 8) {
+        bytes.push(parseInt(binaryStr.slice(i, i + 8).padEnd(8, '0'), 2));
+    }
+    return bytes;
+}
+
+// ============================================================
+// QR rendering to canvas
+// ============================================================
+function renderQRToCanvas(canvas, data, dataMode) {
+    const qr = qrcode(0, 'L'); // type 0 = auto-detect, error correction L
+    qr.addData(data, dataMode);
+    qr.make();
+
+    const moduleCount = qr.getModuleCount();
+    const size = 240;
+    const moduleSize = Math.floor(size / moduleCount);
+    const offset = Math.floor((size - moduleCount * moduleSize) / 2);
+
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+
+    // White background (required for reliable scanning)
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+
+    // Dark modules
+    ctx.fillStyle = '#000000';
+    for (let row = 0; row < moduleCount; row++) {
+        for (let col = 0; col < moduleCount; col++) {
+            if (qr.isDark(row, col)) {
+                ctx.fillRect(
+                    offset + col * moduleSize,
+                    offset + row * moduleSize,
+                    moduleSize,
+                    moduleSize
+                );
+            }
+        }
+    }
+
+    return moduleCount;
+}
+
+// ============================================================
 // Internationalization (PL / EN)
 // ============================================================
 const I18N = {
@@ -756,7 +1636,9 @@ const I18N = {
         labelEntropy: 'Entropia (karty)',
         labelSalt: 'Salt z czasu kliknięć',
         labelBinary: 'Binary mnemonic',
-        labelMnemonic: 'Mnemonic (BIP39)'
+        labelMnemonic: 'Mnemonic (BIP39)',
+        labelStandardQR: 'Standard SeedQR',
+        labelCompactQR: 'CompactSeedQR'
     },
     en: {
         title: '🧩 Mnemonic Generator',
@@ -805,7 +1687,9 @@ const I18N = {
         labelEntropy: 'Entropy (cards)',
         labelSalt: 'Salt (click timing)',
         labelBinary: 'Binary mnemonic',
-        labelMnemonic: 'Mnemonic (BIP39)'
+        labelMnemonic: 'Mnemonic (BIP39)',
+        labelStandardQR: 'Standard SeedQR',
+        labelCompactQR: 'CompactSeedQR'
     }
 };
 
@@ -891,6 +1775,13 @@ const els = {
     labelBinary: document.getElementById('labelBinary'),
     labelMnemonic: document.getElementById('labelMnemonic'),
     headerTitle: document.getElementById('headerTitle'),
+    qrSection: document.getElementById('qrSection'),
+    qrStandard: document.getElementById('qrStandard'),
+    qrCompact: document.getElementById('qrCompact'),
+    qrStandardSize: document.getElementById('qrStandardSize'),
+    qrCompactSize: document.getElementById('qrCompactSize'),
+    labelStandardQR: document.getElementById('labelStandardQR'),
+    labelCompactQR: document.getElementById('labelCompactQR'),
 };
 
 // ============================================================
@@ -981,6 +1872,8 @@ function refreshAllTexts() {
     els.labelSalt.textContent = t('labelSalt');
     els.labelBinary.textContent = t('labelBinary');
     els.labelMnemonic.textContent = t('labelMnemonic');
+    els.labelStandardQR.textContent = t('labelStandardQR');
+    els.labelCompactQR.textContent = t('labelCompactQR');
 
     // Salt toggle (uses flag, not text sniffing)
     els.btnToggleSalt.textContent = saltVisible ? t('hideSalt') : t('showSalt');
@@ -1052,6 +1945,15 @@ async function finishGeneration() {
 
     const mnemonic = words.join(' ');
     els.outputMnemonic.value = mnemonic;
+
+    // Generate both SeedQR formats (hidden until the mnemonic is revealed)
+    const standardData = encodeStandardSeedQR(words);
+    const standardModules = renderQRToCanvas(els.qrStandard, standardData, 'Numeric');
+    els.qrStandardSize.textContent = `${standardModules}×${standardModules}`;
+
+    const compactData = encodeCompactSeedQR(words);
+    const compactModules = renderQRToCanvas(els.qrCompact, compactData, 'Byte');
+    els.qrCompactSize.textContent = `${compactModules}×${compactModules}`;
 
     // Hide the card grid, reveal the "Pokaż mnemonik" button instead of the mnemonic itself
     els.mainGrid.classList.add('hidden');
@@ -1185,6 +2087,7 @@ function startGeneration() {
     els.btnRevealMnemonic.classList.remove('btn-success');
     els.mnemonicField.classList.add('hidden');
     els.binaryMnemonicField.classList.add('hidden');
+    els.qrSection.classList.add('hidden');
     els.btnToggleSalt.disabled = false;
     els.saltField.classList.add('hidden');
     els.btnToggleSalt.textContent = t('showSalt');
@@ -1227,6 +2130,7 @@ els.btnRestart.addEventListener('click', () => {
     els.btnToggleSalt.disabled = true;
     els.mnemonicField.classList.add('hidden');
     els.binaryMnemonicField.classList.add('hidden');
+    els.qrSection.classList.add('hidden');
     els.btnRevealMnemonic.disabled = true;
     els.btnRevealMnemonic.textContent = t('revealMnemonic');
     els.btnRevealMnemonic.classList.remove('btn-success');
@@ -1265,6 +2169,7 @@ els.btnRevealMnemonic.addEventListener('click', async () => {
         mnemonicRevealed = true;
         els.mnemonicField.classList.remove('hidden');
         els.binaryMnemonicField.classList.remove('hidden');
+        els.qrSection.classList.remove('hidden');
         els.btnRevealMnemonic.textContent = t('copyMnemonic');
         els.btnRevealMnemonic.classList.add('btn-success');
         updateInstruction('mnemonicRevealed');
@@ -1316,6 +2221,7 @@ function init() {
     els.btnToggleSalt.disabled = true;
     els.mnemonicField.classList.add('hidden');
     els.binaryMnemonicField.classList.add('hidden');
+    els.qrSection.classList.add('hidden');
     els.saltField.classList.add('hidden');
     selectedWordIndex = 4; // default: 24 words
     refreshAllTexts();
