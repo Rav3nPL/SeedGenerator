@@ -173,7 +173,7 @@ namespace SeedGenerator
                     int nrSlowa = Convert.ToInt32(seed.Substring(i, 11), 2);
                     mnemonic += slowa[nrSlowa].Trim() + " ";
                 }
-                tbMnemonic.Text = mnemonic;//ta-da!
+                tbMnemonic.Text = mnemonic.TrimEnd();//ta-da!
             }
         }
 
