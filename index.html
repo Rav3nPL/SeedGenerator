@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-woOCcUA+BOkCmfBiKKaoqARPnLa0eadsZMRzxvRoJmQ='; style-src 'sha256-fT62jf6rBEraFsXZnB9POvdJHSRZSkyLvaqhK/DwANM='; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Generator Seed — BIP39 Mnemonic</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -445,9 +446,11 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
         padding: 12px;
     }
 }
+@media print { body { display: none !important; } }
+#sessionNote { margin: 0 0 12px; }
 </style>
 </head>
-<body>
+<body translate="no">
 
 <div class="header">
     <h1 id="headerTitle"></h1>
@@ -455,6 +458,7 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
     <button id="btnRestart" class="btn btn-danger" disabled></button>
 </div>
 
+<p class="start-tip" id="sessionNote"></p>
 <div id="instruction" class="instruction-bar"></div>
 
 <!-- Start Panel: instructions + length buttons (visible in IDLE state) -->
@@ -517,25 +521,25 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
 <div class="output-section">
     <div class="output-field">
         <label for="outputEnt" id="labelEntropy"></label>
-        <input id="outputEnt" type="text" readonly placeholder="—">
+        <input id="outputEnt" type="text" autocomplete="off" spellcheck="false" readonly placeholder="—">
     </div>
     <div class="output-field">
         <button id="btnToggleSalt" class="btn btn-toggle" disabled></button>
     </div>
     <div class="salt-field hidden" id="saltField">
         <label for="outputSalt" id="labelSalt"></label>
-        <input id="outputSalt" type="text" readonly placeholder="—">
+        <input id="outputSalt" type="text" autocomplete="off" spellcheck="false" readonly placeholder="—">
     </div>
         <div class="output-field">
         <button id="btnRevealMnemonic" class="btn btn-primary" disabled></button>
     </div>
     <div class="output-field hidden" id="binaryMnemonicField">
         <label for="outputSeed" id="labelBinary"></label>
-        <input id="outputSeed" type="text" readonly placeholder="—">
+        <input id="outputSeed" type="text" autocomplete="off" spellcheck="false" readonly placeholder="—">
     </div>
     <div class="mnemonic-field hidden" id="mnemonicField">
         <label for="outputMnemonic" id="labelMnemonic"></label>
-        <textarea id="outputMnemonic" readonly placeholder="—" rows="3"></textarea>
+        <textarea id="outputMnemonic" autocomplete="off" spellcheck="false" readonly placeholder="—" rows="3"></textarea>
     </div>
     <div class="qr-section hidden" id="qrSection">
         <div class="qr-pair">
@@ -1630,9 +1634,11 @@ const I18N = {
         showSalt: '🔒 Pokaż Salt',
         hideSalt: '🔓 Ukryj Salt',
         revealMnemonic: '👁 Pokaż mnemonik',
-        copyMnemonic: '📋 Kopiuj do schowka',
-        copied: 'Skopiowane do schowka! ✓',
-        mnemonicRevealed: 'Mnemonic widoczny. Kliknij „Kopiuj do schowka”, aby skopiować.',
+        hideMnemonic: 'Ukryj wynik',
+        mnemonicRevealed: 'Wynik widoczny. Chroń słowa i oba kody QR.',
+        sessionNote: 'Pracuj offline. Ukrycie karty lub 60 s bezczynności czyści sesję.',
+        expired: 'Sesja zakończona. Dane wyczyszczono.',
+        failed: 'Błąd generowania. Dane wyczyszczono.',
         labelEntropy: 'Entropia (karty)',
         labelSalt: 'Salt z czasu kliknięć',
         labelBinary: 'Binary mnemonic',
@@ -1681,9 +1687,11 @@ const I18N = {
         showSalt: '🔒 Show Salt',
         hideSalt: '🔓 Hide Salt',
         revealMnemonic: '👁 Reveal Mnemonic',
-        copyMnemonic: '📋 Copy to Clipboard',
-        copied: 'Copied to clipboard! ✓',
-        mnemonicRevealed: 'Mnemonic visible. Click "Copy to Clipboard" to copy.',
+        hideMnemonic: 'Hide result',
+        mnemonicRevealed: 'Result visible. Protect the words and both QR codes.',
+        sessionNote: 'Work offline. Hiding this tab or 60 s of inactivity clears the session.',
+        expired: 'Session ended. Data cleared.',
+        failed: 'Generation failed. Data cleared.',
         labelEntropy: 'Entropy (cards)',
         labelSalt: 'Salt (click timing)',
         labelBinary: 'Binary mnemonic',
@@ -1726,6 +1734,10 @@ let tbSalt = '';
 let selectedWordIndex = 4;             // default: 24 words (index 4 → 256 bits)
 
 // UI state flags (for i18n re-resolution)
+let session = 0;
+let processing = false;
+let idleTimer;
+let deadline = 0;
 let saltVisible = false;
 let mnemonicRevealed = false;
 let _instrKey = 'instructionIdle';
@@ -1812,7 +1824,7 @@ function refreshRankButtons() {
             btn.disabled = false;
         }
     });
-    if (!activeSuit) {
+    if (processing || !activeSuit) {
         els.rankBtns.forEach(btn => btn.disabled = true);
     }
 }
@@ -1841,6 +1853,7 @@ function suitName(s) {
 // Refresh all UI text after language change
 // ============================================================
 function refreshAllTexts() {
+    document.getElementById('sessionNote').textContent = t('sessionNote');
     // Header
     els.headerTitle.textContent = t('title');
     els.btnLangToggle.textContent = t('btnLang');
@@ -1880,7 +1893,7 @@ function refreshAllTexts() {
 
     // Reveal mnemonic button (uses flag, not text sniffing)
     if (state === 'DONE' && mnemonicRevealed) {
-        els.btnRevealMnemonic.textContent = t('copyMnemonic');
+        els.btnRevealMnemonic.textContent = t('hideMnemonic');
     } else {
         els.btnRevealMnemonic.textContent = t('revealMnemonic');
     }
@@ -1896,15 +1909,32 @@ function refreshAllTexts() {
 // ============================================================
 // Core Algorithm
 // ============================================================
+// Ignore late digest results, including errors from a previous session.
+function current(id) {
+    if (id !== session) return false;
+    if (deadline && Date.now() >= deadline) {
+        clearSession('expired');
+        return false;
+    }
+    return true;
+}
+
+function touch() {
+    if (state === 'IDLE' || !current(session)) return;
+    deadline = Date.now() + 60000;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => clearSession('expired'), 60000);
+}
+
 async function updateSalt() {
     const msg = new TextEncoder().encode(tbSalt + Date.now().toString());
     const hashBuffer = await crypto.subtle.digest('SHA-512', msg);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
-    tbSalt = btoa(String.fromCharCode(...hashArray));
+    return btoa(String.fromCharCode(...hashArray));
 }
 
-async function finishGeneration() {
-    state = 'DONE';
+async function finishGeneration(id) {
+    state = 'GENERATING';
     updateInstruction('generating');
 
     const ENTROPY_BITS = [128, 160, 192, 224, 256];
@@ -1915,6 +1945,7 @@ async function finishGeneration() {
     // tbSalt = progressive SHA-512 chain of click timestamps
     const msg = new TextEncoder().encode(tbEnt + tbSalt);
     const hashBuffer = await crypto.subtle.digest('SHA-512', msg);
+    if (!current(id)) return;
     const dane = new Uint8Array(hashBuffer);
 
     // Truncate to entLen/8 bytes
@@ -1928,11 +1959,13 @@ async function finishGeneration() {
 
     // SHA256 checksum
     const csHash = await crypto.subtle.digest('SHA-256', truncated);
+    if (!current(id)) return;
     const csBytes = new Uint8Array(csHash);
     const csLen = entLen / 32;
     const csBits = csBytes[0].toString(2).padStart(8, '0').substring(0, csLen);
 
     seed += csBits;
+    state = 'DONE';
     els.outputSeed.value = seed;
 
     // Split into 11-bit chunks → BIP39 words
@@ -1946,21 +1979,13 @@ async function finishGeneration() {
     const mnemonic = words.join(' ');
     els.outputMnemonic.value = mnemonic;
 
-    // Generate both SeedQR formats (hidden until the mnemonic is revealed)
-    const standardData = encodeStandardSeedQR(words);
-    const standardModules = renderQRToCanvas(els.qrStandard, standardData, 'Numeric');
-    els.qrStandardSize.textContent = `${standardModules}×${standardModules}`;
-
-    const compactData = encodeCompactSeedQR(words);
-    const compactModules = renderQRToCanvas(els.qrCompact, compactData, 'Byte');
-    els.qrCompactSize.textContent = `${compactModules}×${compactModules}`;
-
     // Hide the card grid, reveal the "Pokaż mnemonik" button instead of the mnemonic itself
     els.mainGrid.classList.add('hidden');
     els.round2Prompt.classList.add('hidden');
     els.btnRevealMnemonic.disabled = false;
     els.btnRevealMnemonic.textContent = t('revealMnemonic');
 
+    touch();
     updateInstruction('done');
     els.btnRestart.disabled = false;
 }
@@ -1996,11 +2021,24 @@ els.rankBtns.forEach(btn => {
             return;
         }
         const rank = btn.dataset.rank;
-        await clickRank(rank);
+        if (processing || !current(session)) return;
+        const id = session;
+        processing = true;
+        els.rankBtns.forEach(b => b.disabled = true);
+        try {
+            await clickRank(rank, id);
+        } catch {
+            if (id === session) clearSession('failed');
+        } finally {
+            if (id === session) {
+                processing = false;
+                refreshRankButtons();
+            }
+        }
     });
 });
 
-async function clickRank(rank) {
+async function clickRank(rank, id) {
     if (usedCards[activeSuit].has(rank)) return;
 
     // Mark as used
@@ -2013,7 +2051,9 @@ async function clickRank(rank) {
     els.outputEnt.value = tbEnt;
 
     // Update salt progressively (async crypto): SHA512(prevSalt + clickTimestamp)
-    await updateSalt();
+    const salt = await updateSalt();
+    if (!current(id)) return;
+    tbSalt = salt;
     els.outputSalt.value = tbSalt;
 
     // Disable the rank button for current active suit
@@ -2033,7 +2073,7 @@ async function clickRank(rank) {
             // Full deck drawn for 24 words — ask user to reshuffle
             transitionToRound2Prompt();
         } else {
-            await finishGeneration();
+            await finishGeneration(id);
         }
     }
 }
@@ -2049,6 +2089,7 @@ function transitionToRound2Prompt() {
 
 // Start the second round: fresh deck, entropy/salt preserved
 function startRound2() {
+    if (state !== 'ROUND2_PROMPT' || !current(session)) return;
     state = 'COLLECTING_ROUND2';
     round = 2;
     usedCards = { 'S': new Set(), 'H': new Set(), 'D': new Set(), 'C': new Set() };
@@ -2069,6 +2110,7 @@ function startRound2() {
 // Start generation — called by length buttons
 function startGeneration() {
     state = 'COLLECTING';
+    touch();
     round = 1;
     resetCardState();
     saltVisible = false;
@@ -2098,6 +2140,7 @@ function startGeneration() {
 // Length buttons — each starts the process directly
 els.lengthBtns.forEach(btn => {
     btn.addEventListener('click', () => {
+        if (state !== 'IDLE') return;
         const words = parseInt(btn.dataset.words);
         selectedWordIndex = WORD_COUNTS.indexOf(words);
         startGeneration();
@@ -2111,7 +2154,14 @@ els.btnLangToggle.addEventListener('click', () => {
 });
 
 // Restart button
-els.btnRestart.addEventListener('click', () => {
+els.btnRestart.addEventListener('click', () => clearSession());
+
+function clearSession(message = 'instructionIdle') {
+    session++;
+    clearTimeout(idleTimer);
+    deadline = 0;
+    processing = false;
+    clearQR();
     state = 'IDLE';
     round = 1;
     resetCardState();
@@ -2138,8 +2188,17 @@ els.btnRestart.addEventListener('click', () => {
     els.progressText.textContent = '0/52';
     activeSuit = null;
     els.suitBtns.forEach(b => b.classList.remove('active'));
-    updateInstruction('instructionIdle');
+    refreshRankButtons();
+    updateInstruction(message);
+}
+
+for (const event of ['pointerdown', 'keydown']) {
+    document.addEventListener(event, touch, true);
+}
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state !== 'IDLE') clearSession('expired');
 });
+window.addEventListener('pagehide', () => clearSession());
 
 // ============================================================
 // Salt toggle — show/hide the salt field
@@ -2151,60 +2210,45 @@ els.btnToggleSalt.addEventListener('click', () => {
 });
 
 // ============================================================
-// Mnemonic reveal / copy to clipboard
-// ============================================================
-els.btnRevealMnemonic.addEventListener('click', async () => {
+// Render QR codes only on reveal. Resetting width clears canvas pixels.
+function clearQR() {
+    for (const canvas of [els.qrStandard, els.qrCompact]) canvas.width = 240;
+    els.qrStandardSize.textContent = '';
+    els.qrCompactSize.textContent = '';
+}
+
+function renderCodes(words) {
+    const standardData = encodeStandardSeedQR(words);
+    const standardModules = renderQRToCanvas(els.qrStandard, standardData, 'Numeric');
+    els.qrStandardSize.textContent = `${standardModules}×${standardModules}`;
+
+    const compactData = encodeCompactSeedQR(words);
+    const compactModules = renderQRToCanvas(els.qrCompact, compactData, 'Byte');
+    els.qrCompactSize.textContent = `${compactModules}×${compactModules}`;
+
+}
+
+els.btnRevealMnemonic.addEventListener('click', () => {
+    if (state !== 'DONE' || !current(session)) return;
+    mnemonicRevealed = !mnemonicRevealed;
     if (mnemonicRevealed) {
-        // Copy to clipboard
         try {
-            await navigator.clipboard.writeText(els.outputMnemonic.value);
-            updateInstruction('copied');
-        } catch (err) {
-            els.outputMnemonic.select();
-            document.execCommand('copy');
-            updateInstruction('copied');
+            renderCodes(els.outputMnemonic.value.split(' '));
+        } catch {
+            clearSession('failed');
+            return;
         }
     } else {
-        // First click: reveal the mnemonic
-        mnemonicRevealed = true;
-        els.mnemonicField.classList.remove('hidden');
-        els.binaryMnemonicField.classList.remove('hidden');
-        els.qrSection.classList.remove('hidden');
-        els.btnRevealMnemonic.textContent = t('copyMnemonic');
-        els.btnRevealMnemonic.classList.add('btn-success');
-        updateInstruction('mnemonicRevealed');
+        clearQR();
     }
+    for (const field of [els.mnemonicField, els.binaryMnemonicField, els.qrSection]) {
+        field.classList.toggle('hidden', !mnemonicRevealed);
+    }
+    els.btnRevealMnemonic.textContent = t(mnemonicRevealed ? 'hideMnemonic' : 'revealMnemonic');
+    updateInstruction(mnemonicRevealed ? 'mnemonicRevealed' : 'done');
 });
 
-// ============================================================
-// Round 2 — continue after reshuffle
-// ============================================================
 els.btnRound2.addEventListener('click', startRound2);
-
-// ============================================================
-// Copy to clipboard on output field clicks (entropy, seed only)
-// ============================================================
-[els.outputEnt, els.outputSeed].forEach(el => {
-    el.addEventListener('click', async () => {
-        if (!el.value) return;
-        try {
-            await navigator.clipboard.writeText(el.value);
-            const prevText = els.instruction.textContent;
-            updateInstruction('copied');
-            setTimeout(() => {
-                els.instruction.textContent = prevText;
-            }, 1500);
-        } catch (err) {
-            el.select();
-            document.execCommand('copy');
-            const prevText = els.instruction.textContent;
-            updateInstruction('copied');
-            setTimeout(() => {
-                els.instruction.textContent = prevText;
-            }, 1500);
-        }
-    });
-});
 
 // ============================================================
 // Initialization
