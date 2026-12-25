@@ -770,6 +770,7 @@ const BIP39_WORDS = [
 // ------------------------------------------------------------
 // Trimmed subset of "qrcode-generator" by Kazuhiko Arase (MIT).
 // Original: https://github.com/kazuhikoarase/qrcode-generator
+// Source qrcode.js SHA-256: 2a136d428b8616a2352c93bfc34df48bba50a615d678a09a931e40dcf4125fb7
 //
 // Kept only what SeedQR needs:
 //   - Numeric and Byte data modes
@@ -1555,8 +1556,9 @@ function renderQRToCanvas(canvas, data, dataMode) {
     qr.make();
 
     const moduleCount = qr.getModuleCount();
+    const quietZone = 4; // ISO/IEC 18004 requires >= 4 modules of white margin
     const size = 240;
-    const moduleSize = Math.floor(size / moduleCount);
+    const moduleSize = Math.floor(size / (moduleCount + quietZone * 2));
     const offset = Math.floor((size - moduleCount * moduleSize) / 2);
 
     canvas.width = size;
