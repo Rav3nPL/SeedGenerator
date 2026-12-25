@@ -1727,6 +1727,8 @@ let round = 1;                         // 1 | 2 (round 2 only for 24 words)
 let tbEnt = '';
 let tbSalt = '';
 let selectedWordIndex = 4;             // default: 24 words (index 4 → 256 bits)
+let busy = false;                      // serialize async clicks
+let sessionId = 0;                     // invalidate in-flight awaits on restart
 
 // UI state flags (for i18n re-resolution)
 let saltVisible = false;
@@ -1903,10 +1905,10 @@ async function updateSalt() {
     const msg = new TextEncoder().encode(tbSalt + Date.now().toString());
     const hashBuffer = await crypto.subtle.digest('SHA-512', msg);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
-    tbSalt = btoa(String.fromCharCode(...hashArray));
+    return btoa(String.fromCharCode(...hashArray));
 }
 
-async function finishGeneration() {
+async function finishGeneration(sid) {
     state = 'DONE';
     updateInstruction('generating');
 
@@ -1918,6 +1920,7 @@ async function finishGeneration() {
     // tbSalt = progressive SHA-512 chain of click timestamps
     const msg = new TextEncoder().encode(tbEnt + tbSalt);
     const hashBuffer = await crypto.subtle.digest('SHA-512', msg);
+    if (sid !== sessionId) return;
     const dane = new Uint8Array(hashBuffer);
 
     // Truncate to entLen/8 bytes
@@ -1931,6 +1934,7 @@ async function finishGeneration() {
 
     // SHA256 checksum
     const csHash = await crypto.subtle.digest('SHA-256', truncated);
+    if (sid !== sessionId) return;
     const csBytes = new Uint8Array(csHash);
     const csLen = entLen / 32;
     const csBits = csBytes[0].toString(2).padStart(8, '0').substring(0, csLen);
@@ -2004,40 +2008,46 @@ els.rankBtns.forEach(btn => {
 });
 
 async function clickRank(rank) {
-    if (usedCards[activeSuit].has(rank)) return;
+    if (busy || usedCards[activeSuit].has(rank)) return;
+    busy = true;
+    const sid = sessionId;
 
-    // Mark as used
+    // Mark as used and disable button before awaiting crypto
     usedCards[activeSuit].add(rank);
     totalClicked++;
+    refreshRankButtons();
 
     // Append to entropy (card name, e.g. "2C", "TH", "AS")
     const cardName = rank + activeSuit;
     tbEnt += cardName;
     els.outputEnt.value = tbEnt;
 
-    // Update salt progressively (async crypto): SHA512(prevSalt + clickTimestamp)
-    await updateSalt();
-    els.outputSalt.value = tbSalt;
+    try {
+        // Update salt progressively (async crypto): SHA512(prevSalt + clickTimestamp)
+        const nextSalt = await updateSalt();
+        if (sid !== sessionId) return;
+        tbSalt = nextSalt;
+        els.outputSalt.value = tbSalt;
 
-    // Disable the rank button for current active suit
-    refreshRankButtons();
+        // How many cards does the current round require?
+        const required = (round === 2) ? SECOND_ROUND_CARDS : getCardsRequired();
 
-    // How many cards does the current round require?
-    const required = (round === 2) ? SECOND_ROUND_CARDS : getCardsRequired();
+        // Update progress
+        els.progress.value = totalClicked;
+        els.progressText.textContent = `${totalClicked}/${required}`;
+        updateInstruction('cardAdded', cardName, required - totalClicked);
 
-    // Update progress
-    els.progress.value = totalClicked;
-    els.progressText.textContent = `${totalClicked}/${required}`;
-    updateInstruction('cardAdded', cardName, required - totalClicked);
-
-    // Check completion
-    if (totalClicked >= required) {
-        if (round === 1 && needsSecondRound()) {
-            // Full deck drawn for 24 words — ask user to reshuffle
-            transitionToRound2Prompt();
-        } else {
-            await finishGeneration();
+        // Check completion
+        if (totalClicked >= required) {
+            if (round === 1 && needsSecondRound()) {
+                // Full deck drawn for 24 words — ask user to reshuffle
+                transitionToRound2Prompt();
+            } else {
+                await finishGeneration(sid);
+            }
         }
+    } finally {
+        if (sid === sessionId) busy = false;
     }
 }
 
@@ -2071,6 +2081,8 @@ function startRound2() {
 
 // Start generation — called by length buttons
 function startGeneration() {
+    sessionId++;
+    busy = false;
     state = 'COLLECTING';
     round = 1;
     resetCardState();
@@ -2115,6 +2127,8 @@ els.btnLangToggle.addEventListener('click', () => {
 
 // Restart button
 els.btnRestart.addEventListener('click', () => {
+    sessionId++;
+    busy = false;
     state = 'IDLE';
     round = 1;
     resetCardState();
