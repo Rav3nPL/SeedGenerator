@@ -69,8 +69,7 @@ namespace SeedGenerator
         {
             btStart.Enabled = false;
             ddIle.Enabled = false;
-            ileKart = Convert.ToInt32(ddIle.GetItemText(ddIle.SelectedItem));
-            if (ileKart == 24) { ileKart++; } // dopiero (52!/(52-25)!)^2 > 2^256
+            ileKart = Convert.ToInt32(ddIle.GetItemText(ddIle.SelectedItem)) + 2; // zapas ~18-26 bitów na niedoskonałe tasowanie
 
             MessageBox.Show(T(
                 "Do tego potrzebuję dwa rozdania po " + ileKart + " kart z talii.\n" +
