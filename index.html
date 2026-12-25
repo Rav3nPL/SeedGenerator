@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-woOCcUA+BOkCmfBiKKaoqARPnLa0eadsZMRzxvRoJmQ='; style-src 'sha256-fT62jf6rBEraFsXZnB9POvdJHSRZSkyLvaqhK/DwANM='; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-coY5QnLJ27U0bgCy8JInb9s5flIa1SLpiA6eumEWd9A='; style-src 'sha256-fT62jf6rBEraFsXZnB9POvdJHSRZSkyLvaqhK/DwANM='; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Generator Seed — BIP39 Mnemonic</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -470,6 +470,9 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
         <li></li>
         <li></li>
     </ol>
+    <label><input id="extraRandom" type="checkbox" autocomplete="off">
+        <span id="extraRandomLabel"></span>
+    </label>
     <p class="start-prompt" id="startPrompt"></p>
     <div class="length-buttons">
         <button class="btn btn-length" data-words="12"></button>
@@ -1734,6 +1737,7 @@ let tbSalt = '';
 let selectedWordIndex = 4;             // default: 24 words (index 4 → 256 bits)
 
 // UI state flags (for i18n re-resolution)
+let extraRandom = false;
 let session = 0;
 let processing = false;
 let idleTimer;
@@ -1853,6 +1857,9 @@ function suitName(s) {
 // Refresh all UI text after language change
 // ============================================================
 function refreshAllTexts() {
+    document.getElementById('extraRandomLabel').textContent = currentLang === 'pl'
+        ? 'Dodaj 32 losowe bajty systemowe (opcjonalnie)'
+        : 'Include 32 random bytes from the system (optional)';
     document.getElementById('sessionNote').textContent = t('sessionNote');
     // Header
     els.headerTitle.textContent = t('title');
@@ -1943,8 +1950,21 @@ async function finishGeneration(id) {
     // SHA512(entropy + salt)
     // tbEnt = card-derived entropy (concatenated card names)
     // tbSalt = progressive SHA-512 chain of click timestamps
-    const msg = new TextEncoder().encode(tbEnt + tbSalt);
-    const hashBuffer = await crypto.subtle.digest('SHA-512', msg);
+    // Preserve the original input byte for byte unless explicitly opted in.
+    const original = new TextEncoder().encode(tbEnt + tbSalt);
+    const msg = extraRandom ? new Uint8Array(original.length + 32) : original;
+    let hashBuffer;
+    try {
+        if (extraRandom) {
+            msg.set(original);
+            // Any RNG error aborts this session. Never silently fall back.
+            crypto.getRandomValues(msg.subarray(original.length));
+        }
+        hashBuffer = await crypto.subtle.digest('SHA-512', msg);
+    } finally {
+        msg.fill(0);
+        original.fill(0);
+    }
     if (!current(id)) return;
     const dane = new Uint8Array(hashBuffer);
 
@@ -2109,6 +2129,7 @@ function startRound2() {
 
 // Start generation — called by length buttons
 function startGeneration() {
+    extraRandom = document.getElementById('extraRandom').checked;
     state = 'COLLECTING';
     touch();
     round = 1;
@@ -2158,6 +2179,8 @@ els.btnRestart.addEventListener('click', () => clearSession());
 
 function clearSession(message = 'instructionIdle') {
     session++;
+    extraRandom = false;
+    document.getElementById('extraRandom').checked = false;
     clearTimeout(idleTimer);
     deadline = 0;
     processing = false;

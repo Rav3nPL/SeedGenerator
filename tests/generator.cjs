@@ -105,7 +105,18 @@ async function run(page) {
     await click('btnRevealMnemonic');
     await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
     await cleared();
-
+    await page.reload();
+    assert.equal(await page.isChecked('#extraRandom'), false);
+    await page.evaluate(() => { crypto.getRandomValues = a => a.fill(7); });
+    await click('extraRandom');
+    await draw(12, 35);
+    assert.equal(await page.inputValue('#outputSeed'), expected(12, 35, true));
+    await click('btnRestart');
+    assert.equal(await page.isChecked('#extraRandom'), false);
+    await page.evaluate(() => { crypto.getRandomValues = () => { throw Error('test'); }; });
+    await click('extraRandom');
+    await draw(12, 35);
+    await cleared();
     assert.deepEqual(errors, []);
 }
 
