@@ -452,7 +452,7 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
 }
 </style>
 </head>
-<body>
+<body translate="no">
 
 <div class="header">
     <h1 id="headerTitle"></h1>
@@ -522,25 +522,25 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
 <div class="output-section">
     <div class="output-field">
         <label for="outputEnt" id="labelEntropy"></label>
-        <input id="outputEnt" type="text" readonly placeholder="—">
+        <input id="outputEnt" type="text" autocomplete="off" spellcheck="false" readonly placeholder="—">
     </div>
     <div class="output-field">
         <button id="btnToggleSalt" class="btn btn-toggle" disabled></button>
     </div>
     <div class="salt-field hidden" id="saltField">
         <label for="outputSalt" id="labelSalt"></label>
-        <input id="outputSalt" type="text" readonly placeholder="—">
+        <input id="outputSalt" type="text" autocomplete="off" spellcheck="false" readonly placeholder="—">
     </div>
         <div class="output-field">
         <button id="btnRevealMnemonic" class="btn btn-primary" disabled></button>
     </div>
     <div class="output-field hidden" id="binaryMnemonicField">
         <label for="outputSeed" id="labelBinary"></label>
-        <input id="outputSeed" type="text" readonly placeholder="—">
+        <input id="outputSeed" type="text" autocomplete="off" spellcheck="false" readonly placeholder="—">
     </div>
     <div class="mnemonic-field hidden" id="mnemonicField">
         <label for="outputMnemonic" id="labelMnemonic"></label>
-        <textarea id="outputMnemonic" readonly placeholder="—" rows="3"></textarea>
+        <textarea id="outputMnemonic" autocomplete="off" spellcheck="false" readonly placeholder="—" rows="3"></textarea>
     </div>
     <div class="qr-section hidden" id="qrSection">
         <div class="qr-pair">
