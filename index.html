@@ -302,7 +302,6 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
     color: var(--text);
     font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
     font-size: 0.85rem;
-    cursor: pointer;
     transition: border-color 0.15s ease;
 }
 
@@ -508,8 +507,8 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
             <button class="rank-btn" data-rank="A">A</button>
         </div>
         <div class="progress-container">
-            <progress id="progress" max="52" value="0"></progress>
-            <span id="progressText">0/52</span>
+            <progress id="progress" max="51" value="0"></progress>
+            <span id="progressText">0/51</span>
         </div>
     </div>
 </div>
@@ -1605,7 +1604,7 @@ const I18N = {
             'Przygotuj talię 52 kart.',
             'Potasuj ją metodą \'riffle shuffle\' co najmniej 7 razy',
             'Wybierz długość mnemonica jaki chcesz uzyskać',
-            'Klikaj kolejne wylosowane karty zgodnie z poleceniami',
+            'Klikaj kolejne wylosowane karty zgodnie z poleceniami (dla 24 słów wymagane jest ponowne tasowanie w 2. rundzie)',
         ],
         startPrompt: 'Mnemonic na ile słów?',
         btn12: '12 słów (128-bit)',
@@ -1629,10 +1628,10 @@ const I18N = {
         clickRanks: 'klikaj rangi kart',
         suitSelected: (suit) => `Kolor: ${suitName(suit)} — klikaj rangi kart`,
         cardAdded: (name, remaining) => `Dodano ${name}. ${remaining} kart pozostało.`,
-        round2Prompt: '♻️ Wszystkie 52 karty wykorzystane.<br><strong>Potasuj talię ponownie</strong> i wylosuj jeszcze <strong>6 kart</strong>,<br>aby uzyskać pełne 256 bitów entropii dla 24 słów.',
+        round2Prompt: '♻️ 51 kart wykorzystane (52. nie wnosi entropii).<br><strong>Potasuj talię ponownie</strong> i wylosuj jeszcze <strong>10 kart</strong>,<br>aby uzyskać pełne 256 bitów entropii dla 24 słów.',
         btnRound2: 'Potasowałem — kontynuuj',
         round2Instruction: 'Potasuj talię ponownie i kliknij „Potasowałem — kontynuuj”.',
-        round2Title: 'Runda 2: wybierz kolor (♠♥♦♣), potem klikaj rangi kart — potrzebne 6 kart.',
+        round2Title: 'Runda 2: wybierz kolor (♠♥♦♣), potem klikaj rangi kart — potrzebne 10 kart.',
         generating: 'Generowanie mnemonica...',
         done: 'Gotowe! Kliknij „Pokaż mnemonik”, aby zobaczyć mnemonic.',
         showSalt: '🔒 Pokaż Salt',
@@ -1657,7 +1656,7 @@ const I18N = {
             'Prepare a deck of 52 playing cards.',
             'Shuffle using the \'riffle shuffle\' method at least 7 times',
             'Choose the mnemonic length you want to generate',
-            'Click cards in the order you draw them, following the prompts',
+            'Click cards in the order you draw them, following the prompts (24 words requires a second shuffle round)',
         ],
         startPrompt: 'How many words for the mnemonic?',
         btn12: '12 words (128-bit)',
@@ -1681,10 +1680,10 @@ const I18N = {
         clickRanks: 'click card ranks',
         suitSelected: (suit) => `Suit: ${suitName(suit)} — click card ranks`,
         cardAdded: (name, remaining) => `Added ${name}. ${remaining} cards remaining.`,
-        round2Prompt: '♻️ All 52 cards used.<br><strong>Shuffle the deck again</strong> and draw <strong>6 more cards</strong>,<br>to obtain full 256 bits of entropy for 24 words.',
+        round2Prompt: '♻️ 51 cards used (the 52nd adds 0 bits of entropy).<br><strong>Shuffle the deck again</strong> and draw <strong>10 more cards</strong>,<br>to obtain full 256 bits of entropy for 24 words.',
         btnRound2: 'I\'ve shuffled — continue',
         round2Instruction: 'Shuffle the deck again and click "I\'ve shuffled — continue".',
-        round2Title: 'Round 2: choose a suit (♠♥♦♣), then click card ranks — 6 cards needed.',
+        round2Title: 'Round 2: choose a suit (♠♥♦♣), then click card ranks — 10 cards needed.',
         generating: 'Generating mnemonic...',
         done: 'Done! Click "Reveal Mnemonic" to see the mnemonic.',
         showSalt: '🔒 Show Salt',
@@ -1744,9 +1743,9 @@ let _instrKey = 'instructionIdle';
 let _instrArgs = [];
 
 // Card requirements per word count (indexes: 0=12, 1=15, 2=18, 3=21, 4=24)
-const CARDS_REQUIRED = [35, 41, 47, 52, 52];
+const CARDS_REQUIRED = [35, 41, 47, 51, 51];
 const NEEDS_SECOND_ROUND = [false, false, false, false, true];
-const SECOND_ROUND_CARDS = 6;
+const SECOND_ROUND_CARDS = 10;
 const WORD_COUNTS = [12, 15, 18, 21, 24];
 
 // ============================================================
@@ -2162,7 +2161,7 @@ els.btnRestart.addEventListener('click', () => {
     els.btnRevealMnemonic.textContent = t('revealMnemonic');
     els.btnRevealMnemonic.classList.remove('btn-success');
     els.progress.value = 0;
-    els.progressText.textContent = '0/52';
+    els.progressText.textContent = '0/51';
     activeSuit = null;
     els.suitBtns.forEach(b => b.classList.remove('active'));
     updateInstruction('instructionIdle');
@@ -2207,31 +2206,6 @@ els.btnRevealMnemonic.addEventListener('click', async () => {
 // Round 2 — continue after reshuffle
 // ============================================================
 els.btnRound2.addEventListener('click', startRound2);
-
-// ============================================================
-// Copy to clipboard on output field clicks (entropy, seed only)
-// ============================================================
-[els.outputEnt, els.outputSeed].forEach(el => {
-    el.addEventListener('click', async () => {
-        if (!el.value) return;
-        try {
-            await navigator.clipboard.writeText(el.value);
-            const prevText = els.instruction.textContent;
-            updateInstruction('copied');
-            setTimeout(() => {
-                els.instruction.textContent = prevText;
-            }, 1500);
-        } catch (err) {
-            el.select();
-            document.execCommand('copy');
-            const prevText = els.instruction.textContent;
-            updateInstruction('copied');
-            setTimeout(() => {
-                els.instruction.textContent = prevText;
-            }, 1500);
-        }
-    });
-});
 
 // ============================================================
 // Initialization
