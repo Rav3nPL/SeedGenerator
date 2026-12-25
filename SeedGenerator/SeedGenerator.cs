@@ -127,6 +127,7 @@ namespace SeedGenerator
                 }
                 else
                 {
+                    panel1.Enabled = false;
                     LiczSeed();
                     MessageBox.Show("Gotowe! Mnemonic jest w boxsie :)\n" +
                         "Kliknij box żeby skopiować mnemonic do schowka");
