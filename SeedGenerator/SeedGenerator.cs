@@ -114,7 +114,7 @@ namespace SeedGenerator
             using (SHA512 s = SHA512.Create())
             {
                 //robimy salt używając tekstu z okienka salt i czasu pracy programu
-                tbSalt.Text = Convert.ToBase64String(s.ComputeHash(Encoding.ASCII.GetBytes(tbSalt.Text + (DateTime.Now - Process.GetCurrentProcess().StartTime).ToString())));
+                tbSalt.Text = Convert.ToBase64String(s.ComputeHash(Encoding.UTF8.GetBytes(tbSalt.Text + (DateTime.Now - Process.GetCurrentProcess().StartTime).ToString())));
             }
 
             if (klikniete == ileKart)
@@ -141,7 +141,7 @@ namespace SeedGenerator
             using (SHA256 s256 = SHA256.Create())
             {
                 //bieżemy sha512 z textu entropii + salt -> mamy super-entropię w bajtach
-                byte[] dane = s512.ComputeHash(Encoding.ASCII.GetBytes(tbEnt.Text + tbSalt.Text));
+                byte[] dane = s512.ComputeHash(Encoding.UTF8.GetBytes(tbEnt.Text + tbSalt.Text));
 
                 //potrzebujemy tylko b bitów entropii
                 int entLen = b[ddIle.SelectedIndex];
