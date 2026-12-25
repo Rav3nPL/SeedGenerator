@@ -155,9 +155,14 @@ body {
     font-size: 0.95rem;
 }
 
-.btn-length:hover {
+.btn-length:hover:not(:disabled) {
     background: var(--accent);
     color: #fff;
+}
+
+.btn-length:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
 }
 
 .start-tip {
@@ -1641,7 +1646,8 @@ const I18N = {
         labelBinary: 'Binary mnemonic',
         labelMnemonic: 'Mnemonic (BIP39)',
         labelStandardQR: 'Standard SeedQR',
-        labelCompactQR: 'CompactSeedQR'
+        labelCompactQR: 'CompactSeedQR',
+        noWebCrypto: '⚠️ Brak Web Crypto (crypto.subtle) w tym kontekście. Otwórz plik lokalnie (file:// lub localhost/HTTPS) w nowoczesnej przeglądarce.'
     },
     en: {
         title: '🧩 Mnemonic Generator',
@@ -1692,7 +1698,8 @@ const I18N = {
         labelBinary: 'Binary mnemonic',
         labelMnemonic: 'Mnemonic (BIP39)',
         labelStandardQR: 'Standard SeedQR',
-        labelCompactQR: 'CompactSeedQR'
+        labelCompactQR: 'CompactSeedQR',
+        noWebCrypto: '⚠️ Web Crypto (crypto.subtle) is unavailable in this context. Open this file locally (file:// or localhost/HTTPS) in a modern browser.'
     }
 };
 
@@ -2245,6 +2252,11 @@ function init() {
     els.saltField.classList.add('hidden');
     selectedWordIndex = 4; // default: 24 words
     refreshAllTexts();
+    if (!window.crypto || !window.crypto.subtle) {
+        els.lengthBtns.forEach(btn => btn.disabled = true);
+        updateInstruction('noWebCrypto');
+        return;
+    }
     updateInstruction('instructionIdle');
 }
 
