@@ -101,7 +101,6 @@
             this.tbEnt.Name = "tbEnt";
             this.tbEnt.Size = new System.Drawing.Size(997, 22);
             this.tbEnt.TabIndex = 5;
-            this.tbEnt.Click += new System.EventHandler(this.CopyOn_Click);
             // 
             // tbSalt
             // 
@@ -110,7 +109,6 @@
             this.tbSalt.Name = "tbSalt";
             this.tbSalt.Size = new System.Drawing.Size(997, 22);
             this.tbSalt.TabIndex = 6;
-            this.tbSalt.Click += new System.EventHandler(this.CopyOn_Click);
             // 
             // tbSeed
             // 
@@ -119,7 +117,6 @@
             this.tbSeed.Name = "tbSeed";
             this.tbSeed.Size = new System.Drawing.Size(997, 22);
             this.tbSeed.TabIndex = 7;
-            this.tbSeed.Click += new System.EventHandler(this.CopyOn_Click);
             // 
             // label3
             // 

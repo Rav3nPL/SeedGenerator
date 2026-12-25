@@ -186,6 +186,7 @@ namespace SeedGenerator
         private void CopyOn_Click(object sender, EventArgs e)
         {
             TextBox caller = (TextBox)sender;
+            if (string.IsNullOrEmpty(caller.Text)) return;
             Clipboard.SetText(caller.Text);
             MessageBox.Show("Skopiowane do schowka");
         }
