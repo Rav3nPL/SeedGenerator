@@ -2148,6 +2148,9 @@ els.btnRestart.addEventListener('click', () => {
     els.mnemonicField.classList.add('hidden');
     els.binaryMnemonicField.classList.add('hidden');
     els.qrSection.classList.add('hidden');
+    [els.qrStandard, els.qrCompact].forEach(c => c.getContext('2d').clearRect(0, 0, c.width, c.height));
+    els.qrStandardSize.textContent = '';
+    els.qrCompactSize.textContent = '';
     els.btnRevealMnemonic.disabled = true;
     els.btnRevealMnemonic.textContent = t('revealMnemonic');
     els.btnRevealMnemonic.classList.remove('btn-success');
